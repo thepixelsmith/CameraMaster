@@ -2,6 +2,8 @@
 
 [Installation and first move](README.md)
 
+For detailed instructions on rig setup, motion and effects, see `Documentation/CameraMaster User Guide.md`.
+
 ## Setup and rigs
 
 ### Why isn’t CameraMaster in the Window menu?
