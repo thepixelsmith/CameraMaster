@@ -6,6 +6,8 @@ CameraMaster animates a camera between 3D layers in an After Effects composition
 
 [Download or open CameraMaster.jsx](CameraMaster.jsx) · [Frequently asked questions](FAQ.md)
 
+For detailed instructions on rig setup, motion and effects, see `Documentation/CameraMaster User Guide.md`.
+
 ## Install and open
 
 The prototype targets After Effects 2025 or later. Automated host tests have run in After Effects 2026. In **File → Project Settings → Expressions**, choose **JavaScript**.
