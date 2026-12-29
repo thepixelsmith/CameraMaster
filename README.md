@@ -6,7 +6,7 @@ CameraMaster animates a camera between 3D layers in an After Effects composition
 
 [Download or open CameraMaster.jsx](CameraMaster.jsx) · [Frequently asked questions](FAQ.md)
 
-For detailed instructions on rig setup, motion and effects, see `Documentation/CameraMaster User Guide.md`.
+For detailed instructions on rig setup, motion and effects, see `CameraMaster User Guide.md`.
 
 ## Install and open
 
