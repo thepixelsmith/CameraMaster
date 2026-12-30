@@ -1,5 +1,7 @@
 # CameraMaster FAQ
 
+Version 0.7.2
+
 [Installation and first move](README.md)
 
 For detailed instructions on rig setup, motion and effects, see `CameraMaster User Guide.md`.
@@ -34,15 +36,31 @@ The list defines available destinations. The Target keyframes define the route. 
 
 ### How do I preview a target or revisit it later?
 
-Double-click a target to preview its framing. Move the playhead to end the preview. If a preview persists, deselect cameras and click **Refresh Scene**.
+Single-click to select a target. Double-click a target to preview its framing. Move the playhead to end the preview. If a preview persists, deselect cameras and click **Refresh Scene**.
 
-To add another visit, move the playhead to the new time, single-click the target and click **◆**. Previous and Next seek an existing visit when one exists. For an unkeyed target, they leave the playhead where it is.
+Move the playhead to an empty time, select a target and click **Add Shot**. To change a visit, select its Camera Shots row, adjust the framing and click **Update Shot**. Moving the playhead or switching tabs discards unsaved framing.
+
+### Why didn’t the Composition viewer change?
+
+Single-click selects a layer. Double-click it in **Target Layers** to preview. Use the **Active Camera** view. If CameraMaster reports that its camera is inactive, check which enabled camera covers the current frame and which rig is selected. Previewing leaves the camera order unchanged.
+
+### Why is Add Shot or Update Shot disabled?
+
+Select one target. **Add Shot** requires an empty time. **Update Shot** requires a shot exactly at the playhead. Select a **Camera Shots** row to land on the exact frame. A dash in the shot counter means the playhead is between or outside saved shots.
+
+### Can I change the destination without changing the timing?
+
+Select the shot, select the replacement target, adjust framing and click **Update Shot**. **Replace** in Target Layers changes the layer assigned to a slot for every visit that uses it.
 
 ### How can the same target have two different camera distances?
 
-At the first visit, select the target, enable **Override Distance**, enter a positive pixel value and click **◆**. Repeat at the second visit with another value. Turn off the override to follow **Global Distance**. Click **Apply** after changing the global value.
+At the first visit, select the target, enable **Override Distance**, enter a positive pixel value and click **Add Shot**. Repeat at the second visit with another value. Turn off the override to follow **Global Distance**. Click **Apply** after changing the global value.
 
-The slashed diamond removes the matching Target key and its paired distance key at the playhead. Other visits remain intact.
+**Delete Shot** removes the matching Target key and its paired distance key at the playhead. Other visits remain intact.
+
+### Why doesn’t the camera move when I resize a fitted target?
+
+Fit and Fill set Override Distance using the target’s bounds at the playhead. Click **Update Shot** to recalculate a saved visit after resizing. Fit shows the entire layer at 100%. Fill covers the frame at 100% and can crop the edges. Lower percentages give more room. Higher percentages move closer.
 
 ### Why did my framing or motion change after I edited the timeline?
 
@@ -51,6 +69,10 @@ The slashed diamond removes the matching Target key and its paired distance key 
 - Reordering slots changes which layers existing key numbers reference. Check the route after reordering or removing targets.
 
 ## Motion and effects
+
+### Why does the camera turn back between targets?
+
+Shortest Path chooses the shorter 3D turn on each move. In **Motion → Camera Continuity**, try **Maintain Direction** to continue a turn past 180°. Use Clockwise or Counterclockwise for a specific world axis. The setting applies to the whole rig. It preserves the destination orientation, including upside-down targets, and does not constrain where the camera travels.
 
 ### Why is the transition list empty, or why are controls disabled?
 

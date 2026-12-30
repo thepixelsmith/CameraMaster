@@ -1,6 +1,6 @@
 # CameraMaster User Guide
 
-Version 0.4.15
+Version 0.7.2
 
 Use After Effects 2025 or later with the JavaScript expression engine. Start in a test composition.
 
@@ -16,41 +16,82 @@ The five tabs stay across the top, with a blue underline on the active tab. The 
 
 Click ▲ or ▼ beside a number to add or subtract 1. Hold Shift for 10 or Cmd+Shift (Ctrl+Shift on Windows) for 50. You can also type a precise value and press Return. Escape restores the starting value.
 
-Arrow buttons respect each field’s limits. The custom focal length is used when you create or update a camera. Global Distance still requires Apply. The current target number uses a standard text field.
+Arrow buttons respect each field’s limits. The custom focal length is used when you create or update a camera. Global Distance still requires Apply. The counter shows the current shot and total shots.
 
 ## Try a direct move
 
 1. Open a composition with three 3D layers at different positions. Place the middle layer well above the other two so a detour is easy to spot.
 2. Choose one-node or two-node and a focal length, then click Create Camera. Alternatively, select an existing camera and click Copy Camera. The duplicate uses the original camera type and lens. Its transform animation is replaced. The source stays in the composition.
-3. Select each 3D layer in the timeline and click Add in the desired order. Add All selects and appends every eligible unlocked layer from top to bottom, including layers already in the list. Repeat a layer to visit it again. Adjust Global Distance in pixels and click Apply.
-4. At the first frame, select slot 1 and click the diamond (◆). Two seconds later select slot 3 and click the diamond (◆). Scrub between the keys. The camera should travel straight from 1 to 3, skipping 2.
+3. Select each 3D layer in the timeline and click Add in the desired order. Add All selects and appends every eligible unlocked layer from top to bottom, including layers already in the list. Reuse the same slot for repeated visits. Adjust Global Distance in pixels and click Apply.
+4. At the first frame, select slot 1 and click **Add Shot**. Two seconds later select slot 3 and click **Add Shot**. Scrub between the keys. The camera should travel straight from 1 to 3, skipping 2.
 5. Double-click slot 2 to preview its framing. Move the playhead to resume animation. The Target slider and its keyframes stay unchanged.
 6. Close the panel and scrub again. The controller expressions stay in the project. Use the Target slider in Effect Controls or the timeline for further animation.
 
+## Working with Camera Shots
+
+A **target** is a 3D layer in the destination list. A **shot** is a saved visit to a target at a specific time. A **transition** is the move between consecutive shots.
+
+| Action | Result |
+| --- | --- |
+| Single-click a target | Selects the destination and loads its controls. |
+| Double-click a target | Previews its position and orientation at the current time. |
+| Select a Camera Shots row | Moves the playhead to that visit and loads its saved framing. |
+| Click Update Shot | Saves changes to the destination or framing at the existing time. |
+| Click Delete Shot | Removes the visit at the playhead and its paired distance key. |
+
+The **Time**, **Target** and **Distance** columns show the route. **Global** means the shot inherits Global Distance. The counter reads **– / 3** when there are three shots and the playhead is off a shot. Use the arrows to jump between them.
+
+For example, save a wide shot of Title at zero seconds, a shot of Detail at two seconds and another shot of Title at four seconds. Select the last row, choose **Fit** at **125%** and click **Update Shot**. Only the return visit moves closer.
+
+Use the Active Camera view for previews. If the status message says the rig camera is inactive, check its layer duration, visibility and position among the enabled cameras. CameraMaster keeps the playhead and camera order unchanged during a target preview.
+
 ## Per-target camera distance
 
-In Targets, select a single list entry and enable Override Distance. Type a positive pixel distance or drag the slider. An asterisk marks each overridden entry. Double-click the entry to preview its framing. A second visit to the same layer can use a different distance.
+In Targets, select one entry. **Manual Distance** is the default and aims at the anchor point. Choose **Fit** to show the entire layer or **Fill** to cover the composition, cropping edges as needed. Both enable Override Distance and center the layer’s bounding box without moving its anchor. The percentage menu adjusts the distance immediately. Start at 100%, choose 75% for more room or 125% for a tighter shot.
+
+Click **Add Shot** or **Update Shot** to measure again and save the distance and center for this visit. Later scale changes leave the saved calculation alone. Click **Update Shot** to remeasure. The camera follows target position and orientation. Footage and precomps use the full layer rectangle, including transparent margins. Use Manual Distance for nulls and 3D models.
+
+Enable Override Distance and type a positive pixel distance or drag the slider. Manual edits switch to anchor-point aiming. After Effects may defer viewer redraw until release. The preview stays temporary until you click **Add Shot** or **Update Shot**.
 
 - **Global Distance** applies to entries without overrides and still supports keyframes on the controller. Click Apply to change it.
-- **Add Keyframe** saves the target and the enabled distance override at the playhead. If Override Distance is off, the visit follows Global Distance. A later visit to the same target can use a different distance.
-- **Remove Keyframe** removes the matching Target key and its paired distance key only. When retiming manually in the timeline, move the corresponding CM Shot Distance key with its Target key.
+- **Add Shot** saves the target and the enabled distance override at the playhead. If Override Distance is off, the visit follows Global Distance. A later visit to the same target can use a different distance.
+- **Delete Shot** removes the matching Target key and its paired distance key only. When retiming manually in the timeline, move the corresponding CM Shot Distance key with its Target key.
 - Reordering carries the distance with the entry. Replacing a layer keeps the slot’s framing. Removing a slot removes its saved distance.
 
 ## Reordering and keyframes
 
-Previous and Next select the adjacent target and jump to its matching Target key. For repeated visits, navigation favors the direction you clicked, then the nearest matching key on the other side. First goes to the earliest key for the first target and Last to the latest key for the last target. An unkeyed target stays selected while you move the playhead manually. On an animated rig, selecting an unkeyed target leaves playback unchanged. Double-click to preview without moving the playhead. Editing a target distance, leaving Targets or using Refresh Scene ends the preview. Refresh Scene also clears temporary CameraMaster previews saved on unlocked rigs.
+Select a row in Camera Shots to move the playhead and load its target and framing. First, Previous, Next and Last follow shot times, including repeated visits. Double-click a target in Target Layers to preview a different destination without moving the playhead.
 
-Select one entry and use the buttons beside the list to move it to the top, up one place, down one place or to the bottom. The fifth button reverses the entire list. This changes target order only.
+Select one entry and use the buttons beside the list to move it to the top, up one place, down one place or to the bottom. The fifth button reverses the entire list. Existing keys keep their slot numbers. Review every affected shot after reordering.
 
-Below navigation, the diamond sets a Target key at the playhead, replacing any key there. The slashed diamond deletes only a key matching the displayed target at that time. The indicator identifies a key at the playhead and counts all keys for the displayed target. The total counts slot numbers, so repeated visits to the same layer in different slots remain separate.
+Use **Add Shot** at an empty time or **Update Shot** to replace the shot at the playhead. **Delete Shot** removes that visit even if you are previewing a different target. Moving the playhead, selecting another target or leaving Targets discards unsaved framing.
+
+## Camera Continuity
+
+Camera Continuity stays visible above the transition list in **Motion** while you edit Timing or Path. The left menu selects Rotation Path and the right menu selects Rotation Axis. These controls affect the entire rig, including transitions with local motion overrides.
+
+| Rotation Path | What it does |
+| --- | --- |
+| Shortest Path | Takes the shorter 3D turn between the two target orientations. This is the default. |
+| Maintain Direction | Follows the preceding turn when possible. It can take a turn greater than 180°. A Cut starts a new sequence. |
+| Clockwise | Chooses the turn with a positive component around the selected world axis. |
+| Counterclockwise | Chooses the turn with a negative component around the selected world axis. |
+
+**Rotation Axis** is available for Clockwise and Counterclockwise. Choose X, Y or Z. Clockwise depends on the viewing side of the axis. If the turn has no component around that axis, CameraMaster takes the shortest path. Identical orientations do not produce a full spin. **Reset** restores Shortest Path and the default Y axis.
+
+Try three targets with Y orientations of 0°, 170° and 355°. Set a key for each. Shortest Path reverses for the final 175° turn. Maintain Direction continues in the original direction for 185°. Both arrive at the same orientation. This affects rotation only. The position path can still cross the line of action.
+
+**Older rigs** adopt quaternion rotation when selected or refreshed in this panel. To rescan, deselect timeline cameras and click **Refresh Scene**. Check existing shots before saving because intermediate rotations may change. The camera follows tilted and upside-down targets. Effects such as shake can add rotation on top.
 
 ## Motion — Stage 1
+
+The bottom of Motion always shows Camera Continuity instructions. Switch between Timing and Path to see instructions for the selected editor.
 
 Set at least two Target keys, then open Motion. Each row represents one pair of consecutive keys. Double-click a transition to jump to its start. Global Settings applies to all moves without overrides. Select one or more moves and check Override Global Settings to edit them independently. An asterisk identifies each override. With different lengths selected, the shortest interval supplies the displayed timing and graph.
 
 - **Move** travels linearly over the full interval by default. **Cut** holds the outgoing target until the destination key.
 - **Hold before**, **Travel** and **Hold after** are in seconds. Use the slider, type a number or click the arrows to step by 0.1 seconds. Changing a hold redistributes available travel time. Changing Travel keeps the leading hold where possible and assigns spare time to Hold after. Each move keeps at least one frame of travel. No Target key is moved.
-- **Easing** shapes travel between holds. Native Keyframes uses the Target slider's interpolation, compressed into the travel time. For adjustable modes, use the percentage controls and Link easing strengths. The graph shows progress over time.
+- **Easing** shapes travel between holds. Native Keyframes uses the Target slider's interpolation, compressed into the travel time. With Ease In/Out or Custom, click the chain icon beside the two percentage controls to link or unlink them. Blue means linked. Linking copies Ease out to Ease in, then either control updates both values. The graph shows progress over time.
 - **Copy** copies the first selected row. **Paste** applies it to the selection. **Reset** removes selected overrides or resets global defaults. **All** promotes the first selected settings to global defaults and clears all overrides.
 - Changes apply immediately and are stored in the rig expressions. After external timeline edits, reopen Motion to rebuild the list. Overrides identify a transition by its two key times. Moving a boundary key can leave the new interval using global settings.
 
@@ -89,7 +130,7 @@ Try a four-second Arc with 25% magnitude and Automatic banking. Compare it to an
 
 Choose **Global Settings** for the whole rig. To customize one or more moves, select them and check **Override Global Settings**. Each shake effect has its own overrides, marked with an asterisk in its list. An override starts with the global values at the playhead. Uncheck Override to follow global values and their animation again.
 
-To keep one move steady, enable its Camera Shake override and turn off Enable Camera Shake. Reset restores the selected effect’s factory values and leaves the override in place. Double-click previews show clean framing without shake.
+To keep one move steady, enable its Camera Shake override and turn off Enable Camera Shake. Reset restores the selected effect’s factory values and leaves the override in place. Target previews show clean framing without shake.
 
 - **Camera Shake** adds repeatable position and rotation movement. Choose Subtle, Handheld or Earthquake. Adjust Intensity, Speed and Smooth, or change Seed to vary the pattern. Choose Entire Animation, Transitions Only or Holds Only. Fade times are in seconds. On an overridden move, fades stay within that move’s keyframes.
 - **Impact Shake** adds a short burst when the camera arrives, including the start of Hold After. Choose the transition that arrives at the target. With no hold its burst continues into the next move without shifting keys. Strength controls amplitude, Speed controls vibration rate, Duration limits the burst and Decay controls how quickly it settles.
@@ -113,4 +154,4 @@ If another layer uses the controller as a parent, track matte, Layer Control or 
 
 ## Prototype limits
 
-With cameras deselected, click Refresh Scene after changing compositions, renaming or deleting targets, or undoing edits. Moving slots changes which layers the existing numbers reference. Keep generated effect names unchanged. The rig follows live targets. It interpolates orientation by Euler axis, so check large compound rotations and nonuniform parent scales carefully. Automatic generation, baking, capture, advanced framing and focus are later milestones.
+With cameras deselected, click Refresh Scene after changing compositions, renaming or deleting targets, or undoing edits. Moving slots changes which layers the existing numbers reference. Keep generated effect names unchanged. The rig follows live targets. Check nonuniform parent scales and animated targets near the 180° path boundary carefully. Automatic generation, baking, capture, advanced framing and focus are later milestones.

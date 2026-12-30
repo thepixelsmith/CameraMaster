@@ -1,6 +1,7 @@
-// CameraMaster 0.4.15 — dockable ScriptUI panel or floating palette.
+// CameraMaster 0.7.2 — dockable ScriptUI panel or floating palette.
 (function (host) {
     var TAG = "CameraMaster/1/controller", SLOT = "CM Layer ", LOCAL = "CM Distance ";
+    var DRAFT="CM Preview Distance",OFFSET="CM Preview Offset";
     var SHOT="CM Shot Distance ";
     var TARGET = "Target", DIST = "Distance", PREVIEW = "CM Preview (0 = off)";
     function fail(message) { throw new Error(message); }
@@ -56,7 +57,9 @@
         var rows=text.split("\n")[0].substring(motionPrefix.length).split(";");
         for(var j=0;j<rows.length;j++){
             var parts=rows[j].split(":"),v=(parts[1]||"").split(",");
-            if(/^[ch]t-?\d+_-?\d+$/.test(parts[0])){
+            if(/^f\d+_\d+$/.test(parts[0])){
+                if(v.length!==4)continue;
+            }else if(/^[ch]t-?\d+_-?\d+$/.test(parts[0])){
                 if(parts[0].charAt(0)==="h" && v.length===5)v=v.concat([0,0]);
                 if(v.length!==(parts[0].charAt(0)==="c"?9:7))continue;
             }else{
@@ -93,6 +96,70 @@
     ].join("\n");
     // Compile only this constant formula, never text read from a project.
     var graphEase=new Function("u","m",easeSource+"\nreturn cmEase(u,m);");
+    var rotationSource=[
+        "// Unit quaternions [x,y,z,w]. AE Orientation composes Rx Ry Rz.",
+        "function cmQuat(e){",
+        "    var h=Math.PI/360,x=e[0]*h,y=e[1]*h,z=e[2]*h;",
+        "    var a=Math.cos(x),b=Math.sin(x),c=Math.cos(y),d=Math.sin(y),f=Math.cos(z),g=Math.sin(z);",
+        "    return [b*c*f+a*d*g,a*d*f-b*c*g,a*c*g+b*d*f,a*c*f-b*d*g];",
+        "}",
+        "function cmProduct(p,q){",
+        "    var x=p[0],y=p[1],z=p[2],w=p[3],a=q[0],b=q[1],c=q[2],d=q[3];",
+        "    return [w*a+x*d+y*c-z*b,w*b-x*c+y*d+z*a,w*c+x*b-y*a+z*d,w*d-x*a-y*b-z*c];",
+        "}",
+        "function cmAngles(q){",
+        "    var x=q[0],y=q[1],z=q[2],w=q[3],deg=180/Math.PI;",
+        "    var sy=Math.max(-1,Math.min(1,2*(x*z+w*y)));",
+        "    var ax,ay=Math.asin(sy),az;",
+        "    if(Math.abs(sy)>1-1e-12){",
+        "        ax=(sy<0?-1:1)*Math.atan2(2*(x*y+w*z),1-2*(x*x+z*z));az=0;",
+        "    }else{",
+        "        ax=Math.atan2(2*(w*x-y*z),1-2*(x*x+y*y));",
+        "        az=Math.atan2(2*(w*z-x*y),1-2*(y*y+z*z));",
+        "    }",
+        "    return [ax*deg,ay*deg,az*deg];",
+        "}",
+        "// World-space relative rotation, with a deterministic tie at 180 degrees.",
+        "function cmTurn(p,q){",
+        "    var r=cmProduct(q,[-p[0],-p[1],-p[2],p[3]]);",
+        "    var n=Math.sqrt(r[0]*r[0]+r[1]*r[1]+r[2]*r[2]);",
+        "    if(n<1e-8)return null;",
+        "    var sign=r[3]<-1e-10?-1:1;",
+        "    return [sign*r[0]/n,sign*r[1]/n,sign*r[2]/n,Math.atan2(n,Math.abs(r[3]))];",
+        "}",
+        "function cmDirection(turn,index){",
+        "    if(!index || !cmMode)return 1;",
+        "    if(cmMode>=2){",
+        "        var part=turn[cmAxis];",
+        "        if(Math.abs(part)<1e-6)return 1;",
+        "        return (cmMode===2?part:-part)<0?-1:1;",
+        "    }",
+        "    // Propagate the actual direction through the run, even during random seeks.",
+        "    var sign=1,last=turn;",
+        "    for(var j=index-1;j>=1;j--){",
+        "        if(settings(j)[2]===1)break;",
+        "        var a=sample(s.key(j).value,1),b=sample(s.key(j+1).value,1);",
+        "        if(!a || !b)break;",
+        "        var prev=cmTurn(cmQuat(a),cmQuat(b));",
+        "        if(!prev)continue;",
+        "        var alignment=last[0]*prev[0]+last[1]*prev[1]+last[2]*prev[2];",
+        "        if(Math.abs(alignment)<1e-6)break;",
+        "        if(alignment<0)sign=-sign;",
+        "        last=prev;",
+        "    }",
+        "    return sign;",
+        "}",
+        "function cmRotate(a,b,t,index){",
+        "    if(!a || !b)return a || b;",
+        "    if(t===0)return a;",
+        "    if(t===1)return b;",
+        "    var startQ=cmQuat(a),turn=cmTurn(startQ,cmQuat(b));",
+        "    if(!turn)return a;",
+        "    var angle=(turn[3]-(cmDirection(turn,index)<0?Math.PI:0))*t;",
+        "    var k=Math.sin(angle);",
+        "    return cmAngles(cmProduct([k*turn[0],k*turn[1],k*turn[2],Math.cos(angle)],startQ));",
+        "}"
+    ].join("\n");
     var trajectorySource=[
         "// Evaluate camera positions, orientation and optional Zoom with the same clock.",
         "function limit(x){return Math.max(1,Math.min(count,x));}",
@@ -107,8 +174,25 @@
         "        var shot=ctrl.effect('CM Shot Distance '+i)(1),t=at===undefined?time:at;",
         "        if(shot.numKeys){var key=shot.nearestKey(t);if(Math.abs(key.time-t)<0.000001)v=key.value;}",
         "    }",
+        "    if(preview>count)v=ctrl.effect('CM Preview Distance')(1).value;",
         "    var dist=v>0?v:d;",
         "    return i===x?dist:dist+(slotDistance(i+1,at)-dist)*(x-i);",
+        "}",
+        "function framing(i,at){",
+        "    var k=0,t=at===undefined?time:at;",
+        "    if(customSlots[i]===2){",
+        "        var shot=ctrl.effect('CM Shot Distance '+i)(1);",
+        "        if(shot.numKeys){var key=shot.nearestKey(t);if(Math.abs(key.time-t)<0.000001)k=key.index;}",
+        "    }",
+        "    if(preview>count){var off=ctrl.effect('CM Preview Offset')(1).value;return [0,off[0],off[1],off[2]];}",
+        "    return cmSettings['f'+i+'_'+k];",
+        "}",
+        "function aimPoint(L,i,at,t){",
+        "    var p=L.toWorld(L.anchorPoint.valueAtTime(t),t),f=framing(i,at);",
+        "    if(!f)return p;",
+        "    var x=unit(L.toWorldVec([1,0,0],t)),y=unit(L.toWorldVec([0,1,0],t)),z=unit(L.toWorldVec([0,0,1],t));",
+        "    if(x && y && z)for(var j=0;j<3;j++)p[j]+=x[j]*f[1]+y[j]*f[2]+z[j]*f[3];",
+        "    return p;",
         "}",
         "function pose(i,kind,at){",
         "    var L;",
@@ -120,7 +204,7 @@
         "    if(kind===5){",
         "        var normal=unit(L.toWorldVec([0,0,1],at));",
         "        if(!normal)return null;",
-        "        var anchor=L.toWorld(L.anchorPoint.valueAtTime(at),at),depth=slotDistance(i,at);",
+        "        var anchor=aimPoint(L,i,at,at),depth=slotDistance(i,at);",
         "        return [anchor[0]-depth*normal[0],anchor[1]-depth*normal[1],anchor[2]-depth*normal[2]];",
         "    }",
         "    var w=unit(L.toWorldVec([0,0,1]));",
@@ -134,7 +218,7 @@
         "        }else{x=(w[0]<0?-1:1)*Math.atan2(u[1],v[1]);z=0;}",
         "        return [x*180/Math.PI,y*180/Math.PI,z*180/Math.PI];",
         "    }",
-        "    var p=L.toWorld(L.anchorPoint);",
+        "    var p=aimPoint(L,i,at,time);",
         "    var dist=slotDistance(i,at);",
         "    return kind===3?p:[p[0]-dist*w[0],p[1]-dist*w[1],p[2]-dist*w[2]];",
         "}",
@@ -144,6 +228,7 @@
         "}",
         "function blend(a,b,t,kind){",
         "    if(!a)return b;if(!b)return a;",
+        "    if(kind===1)return cmRotate(a,b,t,0);",
         "    var r=[];",
         "    for(var j=0;j<3;j++)r[j]=a[j]+delta(a[j],b[j],kind)*t;",
         "    return r;",
@@ -156,12 +241,12 @@
         "    return cmSettings['t'+Math.round(s.key(i).time*1e6)+'_'+Math.round(s.key(i+1).time*1e6)]||cmSettings.global;",
         "}",
         "function resolve(){",
-        "    if(preview>0)return sample(preview,channel);",
+        "    if(preview>0)return sample(preview>count?preview-count:preview,channel);",
         "    if(s.numKeys<2)return sample(s.value,channel,s.numKeys?s.key(1).time:time);",
         "    var k=s.nearestKey(time),i=k.index-(k.time>time?1:0);",
         "    if(i<1 || i>=s.numKeys)return sample(s.value,channel,k.time);",
         "    var a=s.key(i).value,b=s.key(i+1).value,m=settings(i);",
-        "    if(m[2]===1 || (a===b && !(channel===1 && m[44] && m[45]) && slotDistance(a,s.key(i).time)===slotDistance(b,s.key(i+1).time)))return sample(a,channel,s.key(i).time);",
+        "    if(m[2]===1 || (a===b && !framing(a,s.key(i).time) && !framing(b,s.key(i+1).time) && !(channel===1 && m[44] && m[45]) && slotDistance(a,s.key(i).time)===slotDistance(b,s.key(i+1).time)))return sample(a,channel,s.key(i).time);",
         "    var start=s.key(i).time,end=s.key(i+1).time,span=end-start;",
         "    var room=Math.max(0,span-thisComp.frameDuration);",
         "    var before=Math.min(room,m[0]),after=Math.min(room-before,m[1]);",
@@ -193,7 +278,7 @@
         "    }",
         "    var A=sample(a,0,start),B=sample(b,0,end);",
         "    if(!A || !B)return sample(A?a:b,channel);",
-        "    var pivot=m[8]===3?sample(m[13]>0 && m[13]<=count?m[13]:b,3):null;",
+        "    var pivot=m[8]===3?sample(m[13]>0 && m[13]<=count?m[13]:b,3,end):null;",
         "    var prev=enter?sample(s.key(i-1).value,0,s.key(i-1).time):null;",
         "    var next=fly && i+1<s.numKeys?sample(s.key(i+2).value,0,s.key(i+2).time):null;",
         "    function path(t){",
@@ -240,7 +325,7 @@
         "    }",
         "    var pt=progress(0);",
         "    if(channel===0)return point(pt);",
-        "    var rot=blend(sample(a,1),sample(b,1),progress(1),1);",
+        "    var rot=cmRotate(sample(a,1),sample(b,1),progress(1),i);",
         "    if(!rot)return value;",
         "    if(pivot){",
         "        var eye=point(pt),dx=pivot[0]-eye[0],dy=pivot[1]-eye[1],dz=pivot[2]-eye[2];",
@@ -414,12 +499,18 @@
         "var amount=thisProperty.valueAtTime(end-after)-thisProperty.valueAtTime(start+before);",
         "return Math.max(0.01,value+diff*amount);"
     ].join("\n");
-    function expression(n,rotation,data,withShake,custom,hasTiming){
+    function continuitySettings(text){
+        var match=/var cmMode=([0-3]),cmAxis=([0-2]);/.exec(text || "");
+        return match?[Number(match[1]),Number(match[2])]:[0,1];
+    }
+    function expression(n,rotation,data,withShake,custom,hasTiming,continuity){
         var packed=packMotion(data || {global:defaults()}), zoom=rotation===2;
         if(zoom)return [zoomTag,"(function(){",packed[1],zoomSource,"})()"].join("\n");
         var hasLocalImpact=false;
         for(var key in data)if(data.hasOwnProperty(key) && key.indexOf("ht")===0){hasLocalImpact=true;break;}
+        continuity=continuity || [0,1];
         return [packed[0],"(function(){",packed[1],easeSource,
+            rotation?"var cmMode="+continuity[0]+",cmAxis="+continuity[1]+";\n"+rotationSource:"",
             "var hasLocalImpact="+hasLocalImpact+",hasTiming="+(!!hasTiming)+";",
             "var customSlots=["+(custom || [0]).join(",")+"];",
             "var count="+n+",channel="+(rotation?1:0)+",ctrl=thisLayer;",
@@ -451,30 +542,32 @@
         }
         return custom;
     }
-    function updateRollExpression(){
-        if(!rigs.selection)return;
-        var r=current(),o=tr(r,"Orientation"),old=o.expression;
-        if(!o.expressionEnabled || old.indexOf(motionPrefix)!==0 ||
-           (old.indexOf("function rollBoundary(")<0 && old.indexOf("var returning=u>0.5,phase=")<0 &&
-            old.indexOf("var rollPhase=u,rollSpan=duration;")<0 &&
-            old.indexOf("var peakTime=0.5,minLeg=")<0))return;
+    function updateContinuity(r,choice){
+        var o=tr(r,"Orientation"),old=o.expression,ex=tr(r,"Position").expression;
+        if(!choice && (!o.expressionEnabled || old.indexOf("var cmMode=")>=0))return;
+        if(old.indexOf(motionPrefix)!==0 || ex.indexOf(motionPrefix)!==0 || !o.expressionEnabled){
+            if(choice)fail("Add a target and enable the CameraMaster expressions first.");
+            return;
+        }
         var n=slots(comp(),r).length;
-        if(!n || tr(r,"Position").expression.indexOf(motionPrefix)!==0)return;
-        var next=expression(n,true,readMotion(r),!!fx(r).property("CM Camera Shake"),distanceFlags(r,n),!!fx(r).property("CM Automatic Timing"));
-        undo("Restore smooth Camera Roll",function(){
+        if(!n)return;
+        var next=expression(n,true,readMotion(r),!!fx(r).property("CM Camera Shake"),distanceFlags(r,n),
+            !!fx(r).property("CM Automatic Timing"),choice || [0,1]);
+        if(old===next)return;
+        undo("Camera continuity",function(){
+            stopPreview();
             try{
                 o.expression=next;
                 if(o.expressionError)fail(o.expressionError);
             }catch(err){o.expression=old;throw err;}
         });
-        status.text="Smooth Camera Roll restored.";
     }
     function wire(r, n, data) {
         data=data || readMotion(r);
         var p=tr(r,"Position"),o=tr(r,"Orientation"),custom=distanceFlags(r,n);
         var hasShake=!!fx(r).property("CM Camera Shake"),hasTiming=!!fx(r).property("CM Automatic Timing");
         p.expression = n ? expression(n,false,data,hasShake,custom,hasTiming) : "";
-        o.expression = n ? expression(n,true,data,hasShake,custom,hasTiming) : "";
+        o.expression = n ? expression(n,true,data,hasShake,custom,hasTiming,continuitySettings(o.expression)) : "";
         wireZoom(r,n,data);
         if (p.expressionError || o.expressionError) fail(p.expressionError || o.expressionError);
     }
@@ -658,7 +751,17 @@
     }
     function writeSlots(c,r,a,order) {
         stopPreview();
-        var old=slots(c,r).length,i;
+        var old=slots(c,r).length,i,data=readMotion(r);
+        if(order){
+            var moved={};
+            for(var id in data)if(data.hasOwnProperty(id)){
+                var match=/^f(\d+)(_\d+)$/.exec(id);
+                if(!match)moved[id]=data[id];
+                else for(i=0;i<order.length;i++)if(order[i]===Number(match[1]))
+                    moved["f"+(i+1)+match[2]]=data[id];
+            }
+            data=moved;
+        }
         if(order){remapDistances(r,order,old,LOCAL);remapDistances(r,order,old,SHOT);}
         for(i=old;i>a.length;i--) fx(r).property(SLOT+i).remove();
         for(i=0;i<a.length;i++) {
@@ -667,7 +770,7 @@
             else prop(r,name).setValue(index);
         }
         prop(r,PREVIEW).setValue(0);
-        wire(r,a.length);
+        wire(r,a.length,data);
     }
 
     // Panel state holds IDs rather than layer references across undo/project changes.
@@ -727,21 +830,21 @@
         if(!isFinite(v)||v<=0)fail("Enter a positive number.");
         return v;
     }
-    win.add("statictext",undefined,"CameraMaster     /     0.4.15");
+    win.add("statictext",undefined,"CameraMaster     /     0.7.2");
     // Native ScriptUI tabbed panels can collapse to a menu at narrow widths.
     var strip=row(win),activePage=null;
     strip.spacing=1;
     var g=row(win), rigs=g.add("dropdownlist"), ids=[], compId;
     rigs.preferredSize.width=155;
-    var refreshButton=button(g,"Refresh Scene",function(){updateCamera();updateRollExpression();},"Apply Rig settings to the selected camera and refresh the scene. Deselect cameras to refresh only.");
+    var refreshButton=button(g,"Refresh Scene",updateCamera,"Apply Rig settings to the selected camera and refresh the scene. Deselect cameras to refresh only.");
     var pages=win.add("group");
     pages.orientation="stack";
     pages.alignChildren=["fill","fill"];
     pages.alignment=["fill","fill"];
-    pages.preferredSize=[330,480];
+    pages.preferredSize=[330,654];
     function selectPage(t){
         if(activePage===t)return;
-        if(activePage===targetsTab && previewState)stopPreview();
+        if(activePage===targetsTab && previewState){stopPreview();lastTime=null;}
         activePage=t;
         for(var i=0;i<pages.children.length;i++){
             pages.children[i].visible=pages.children[i]===t;
@@ -872,7 +975,7 @@
     list.alignment=["fill","fill"];
     list.preferredSize=[210,121];
     list.minimumSize=[100,94];
-    list.helpTip="Double-click a target to preview. Move the playhead to resume.";
+    list.helpTip="Double-click to preview. Moving the playhead discards unsaved framing.";
     var orderButtons=listRow.add("group");
     orderButtons.orientation="column";
     orderButtons.alignment=["right","center"];
@@ -883,22 +986,6 @@
     symbol(orderButtons,"bottom","Move to Bottom",function(){edit("bottom");});
     symbol(orderButtons,"reverse","Reverse Order",function(){edit("reverse");});
 
-    divider(targetsTab);
-    var nav=row(targetsTab);
-    icon(nav,"≤","First target",function(){step(-Infinity);});
-    icon(nav,"<","Previous target",function(){step(-1);});
-    var target=nav.add("edittext",undefined,"1");
-    target.preferredSize.width=50;
-    target.alignment=["fill","center"];
-    icon(nav,">","Next target",function(){step(1);});
-    icon(nav,"≥","Last target",function(){step(Infinity);});
-    var keyRow=row(targetsTab);
-    var addButton=symbol(keyRow,"key","Add Keyframe: target and enabled distance override",function(){navigate("key");});
-    var deleteButton=symbol(keyRow,"delete","Remove Keyframe: target and matching distance at the playhead",deleteKey);
-    deleteButton.enabled=false;
-    var keyLabel=keyRow.add("statictext",undefined,"No target");
-    keyLabel.alignment=["fill","center"];
-    keyLabel.helpTip="Total counts keys for the displayed target across the composition.";
     divider(targetsTab);
     g=row(targetsTab);
     g.add("statictext",undefined,"Global Distance (px)");
@@ -919,8 +1006,65 @@
     var overrideDistance=distanceRow.add("checkbox",undefined,"Override Distance");
     var localDistance=field(distanceRow,"",65);
     distanceRow.add("statictext",undefined,"px");
+    // Let ScriptUI capture and track the pointer, including outside the thumb.
     var distanceSlider=targetsTab.add("slider",undefined,1,0.01,5000);
-    distanceSlider.preferredSize.height=16;
+    distanceSlider.preferredSize.height=18;
+    distanceSlider.helpTip="Drag to adjust the target distance.";
+    var frameRow=row(targetsTab);
+    var frameMode=frameRow.add("dropdownlist",undefined,["Manual Distance","Fit","Fill"]);
+    var percentages=[25,50,75,90,100,110,125,150,175,200,250,300,400];
+    var frameScale=frameRow.add("dropdownlist",undefined,[]);
+    for(var fi=0;fi<percentages.length;fi++)frameScale.add("item",percentages[fi]+"%");
+    frameMode.helpTip="Fit shows the entire layer. Fill covers the frame and may crop edges.";
+    frameScale.helpTip="Below 100% leaves more room. Above 100% moves closer.";
+    frameMode.onChange=frameScale.onChange=function(){
+        if(syncingDistance || !frameMode.selection || !frameScale.selection)return;
+        run(function(){
+            try{
+                var mode=frameMode.selection.index;
+                if(!mode){editDistance("manual",number(localDistance));return;}
+                var pct=percentages[frameScale.selection.index]*(mode===1?1:-1);
+                undo("Frame target",function(){
+                    var fit=measureFrame(current(),selected()[0]+1,pct);
+                    editDistance("fit",fit.distance,fit.frame);
+                });
+            }finally{syncDistance();}
+        });
+    };
+    divider(targetsTab);
+    var shotsHead=row(targetsTab);
+    shotsHead.add("statictext",undefined,"Camera Shots");
+    var shots=targetsTab.add("listbox",undefined,[],{
+        numberOfColumns:3,showHeaders:true,columnTitles:["Time","Target","Distance"],
+        columnWidths:[82,100,71]
+    });
+    shots.preferredSize=[235,94];shots.minimumSize=[120,70];
+    shots.helpTip="Select a shot to move the playhead and load its framing.";
+    var nav=row(targetsTab);
+    icon(nav,"≤","First shot",function(){step(-Infinity);});
+    icon(nav,"<","Previous shot",function(){step(-1);});
+    var counter=nav.add("statictext { text:'0 / 0', justify:'center' }");
+    counter.preferredSize.width=65;
+    icon(nav,">","Next shot",function(){step(1);});
+    icon(nav,"≥","Last shot",function(){step(Infinity);});
+    var keyRow=row(targetsTab);
+    var addButton=button(keyRow,"Add Shot",function(){saveShot(false);});
+    var updateButton=button(keyRow,"Update Shot",function(){saveShot(true);});
+    var deleteButton=button(targetsTab,"Delete Shot",deleteKey);
+    addButton.enabled=updateButton.enabled=deleteButton.enabled=nav.enabled=false;
+    var syncingShots=false,lastSignature="",lastTime=null;
+    var distanceDrag=null,dragTask=null,dragName="cmDrag_"+new Date().getTime();
+    function clearDragTask(){
+        if(dragTask!==null)app.cancelTask(dragTask);
+        dragTask=null;
+        delete $.global[dragName];
+    }
+    function validDistanceDrag(){
+        var drag=distanceDrag,idx=selected();
+        return drag && isValid(drag.comp) && app.project.activeItem===drag.comp &&
+            drag.comp.time===drag.time && activePage===targetsTab && rigs.selection &&
+            ids[rigs.selection.index]===drag.rig && idx.length===1 && idx[0]===drag.index;
+    }
     var syncingDistance=false;
     function syncDistance(){
         if(syncingDistance)return;
@@ -930,7 +1074,15 @@
             var slot=r && idx.length===1?idx[0]+1:0;
             var globalValue=r?prop(r,DIST).value:0;
             var saved=r?savedDistance(r,slot):0;
+            var draft=slot?draftFor(r,slot):null;
+            if(draft)saved=draft.value;
             var v=saved>0?saved:Math.max(0.01,globalValue);
+            var shot=slot?shotProperty(r,slot):null,k=shot?keyAt(shot,comp().time):0;
+            var frame=draft?draft.frame:(saved>0?readMotion(r)[frameID(slot,k)]:null);
+            frameMode.enabled=!!slot;
+            frameMode.selection=frame?(frame[0]>0?1:2):0;
+            frameScale.enabled=!!frame;
+            for(var j=0;j<percentages.length;j++)if(percentages[j]===(frame?Math.abs(frame[0]):100))frameScale.selection=j;
             overrideDistance.enabled=!!slot;
             overrideDistance.value=saved>0;
             localDistance.arrows.enabled=localDistance.enabled=distanceSlider.enabled=saved>0;
@@ -948,65 +1100,163 @@
         var shot=shotProperty(r,slot),k=shot?keyAt(shot,comp().time):0;
         return k?shot.keyValue(k):prop(r,LOCAL+slot).value;
     }
+    // Index zero holds the entry default. Positive indices follow the existing
+    // Shot Distance keys, so moving a paired visit also moves its snapshot.
+    function frameID(slot,k){return "f"+slot+"_"+k;}
+    function shiftFrames(data,slot,start,end,step){
+        var changed=false;
+        for(var j=start;step>0?j>=end:j<=end;j-=step){
+            var id=frameID(slot,j);
+            if(data[id]){
+                data[frameID(slot,j+step)]=data[id];
+                delete data[id];changed=true;
+            }
+        }
+        return changed;
+    }
+    function measureFrame(r,slot,pct){
+        var c=r.containingComp,t=c.time,index=prop(r,SLOT+slot).value;
+        var layer=index?c.layer(index):null;
+        if(!layer || !layer.threeDLayer || layer.nullLayer || !layer.sourceRectAtTime ||
+           (typeof ThreeDModelLayer!=="undefined" && layer instanceof ThreeDModelLayer))
+            fail("Choose a visible 3D layer with bounds or use Manual Distance.");
+        var rect=layer.sourceRectAtTime(t,false),anchor=tr(layer,"Anchor Point").valueAtTime(t,false);
+        var zoom=ownedCamera(c,r).property("ADBE Camera Options Group").property("ADBE Camera Zoom").valueAtTime(t,false);
+        // Sample the full parent transform once. Never leave a measuring effect on the rig.
+        // Measure actual point separations to handle non-unit layer scales.
+        var probe=fx(r).addProperty("ADBE Point3D Control"),scale;
+        try{
+            var p=probe.property(1);
+            p.expression="var L=thisComp.layer("+index+"),O=L.toWorld([0,0,0]);[length(O,L.toWorld([100,0,0]))/100,length(O,L.toWorld([0,100,0]))/100,length(O,L.toWorld([0,0,100]))/100];";
+            scale=p.valueAtTime(t,false);
+            if(p.expressionError)fail(p.expressionError);
+        }finally{probe.remove();}
+        var w=rect.width*scale[0]/c.width,h=rect.height*scale[1]/c.height;
+        var distance=zoom*(pct>0?Math.max(w,h):Math.min(w,h))*100/Math.abs(pct);
+        if(!(w>0 && h>0 && scale[2]>0 && distance>=0.01 && distance<=1000000))
+            fail("Cannot frame these bounds. Use Manual Distance.");
+        return {distance:distance,frame:[pct,(rect.left+rect.width/2-anchor[0])*scale[0],
+            (rect.top+rect.height/2-anchor[1])*scale[1],-(anchor[2]||0)*scale[2]]};
+    }
     function removeShot(r,slot,t){
         var shot=shotProperty(r,slot),k=shot?keyAt(shot,t):0;
-        if(k)shot.removeKey(k);
+        if(!k)return;
+        var data=readMotion(r),id=frameID(slot,k),was=data[id];
+        delete data[id];
+        var shifted=shiftFrames(data,slot,k+1,shot.numKeys,-1);
+        shot.removeKey(k);
+        if(was || shifted)wire(r,list.items.length,data);
     }
-    function setShot(r,slot,t){
+    function setShot(r,slot,t,draft){
         if(slot!==Math.floor(slot))return;
         var v=savedDistance(r,slot),shot=shotProperty(r,slot);
+        var data=readMotion(r),k=shot?keyAt(shot,t):0,frame=data[frameID(slot,k)],fit;
+        var oldFrame=k && frame;
+        if(draft){v=draft.value;frame=draft.frame;}
+        if(frame && v>0){
+            fit=measureFrame(r,slot,frame[0]);v=fit.distance;
+            shot=shotProperty(r,slot);
+        }
         if(!shot){
             if(!fx(r).property(LOCAL+slot))control(r,LOCAL+slot,"Slider",0);
             control(r,SHOT+slot,"Slider",0);
             shot=shotProperty(r,slot);
         }
         shot.setValueAtTime(t,v);
-        if(shot.numKeys===1)wire(r,list.items.length);
+        var next=keyAt(shot,t),shifted=!k && shiftFrames(data,slot,shot.numKeys-1,next,1);
+        if(fit)data[frameID(slot,next)]=fit.frame;
+        else delete data[frameID(slot,next)];
+        if(shot.numKeys===1 || shifted || fit || oldFrame)wire(r,list.items.length,data);
     }
-    function editDistance(op,v){
-        var c=comp(),r=current(),idx=selected();
+    function draftFor(r,slot){
+        var state=previewState;
+        if(state && state.r.id===r.id && state.slot===slot && state.time===r.containingComp.time)
+            return state.draft;
+        return null;
+    }
+    function editDistance(op,v,frame,dragging){
+        var r=current(),idx=selected();
         if(idx.length!==1)fail("Select one target entry.");
-        stopPreview();
-        var slot=idx[0]+1,name=LOCAL+slot;
-        var ref=prop(r,SLOT+slot).value;
-        var layer=ref && ref!==r.index?c.layer(ref):null;
-        var exists=!!fx(r).property(name),saved=savedDistance(r,slot);
+        var slot=idx[0]+1,draft=draftFor(r,slot);
+        var saved=draft?draft.value:savedDistance(r,slot);
         if(op==="enable")v=Math.abs(saved) || prop(r,DIST).value;
         if(op==="disable")v=-Math.abs(saved);
-        if(!isFinite(v) || (op!=="disable" && v<0.01))
-            fail("Distance must be at least 0.01 px.");
-        try{
-            undo("Target distance",function(){
-                var shot=shotProperty(r,slot),k=shot?keyAt(shot,c.time):0;
-                if(k)shot.setValueAtKey(k,v);
-                else if(!exists)control(r,name,"Slider",v);
-                else{
-                    var p=prop(r,name);
-                    if(p.numKeys || p.expressionEnabled)fail("This distance is animated. Edit it in Effect Controls.");
-                    if(p.value!==v)p.setValue(v);
-                }
-                if(!exists || tr(r,"Position").expression.indexOf("function slotDistance(")<0)
-                    wire(r,list.items.length);
-            });
-            list.items[slot-1].text=slotLabel(r,slot,layer);
-            status.text="Target "+pad(slot)+(v>0?" distance: "+shortNum(v)+" px":" uses Global Distance.");
-        }finally{syncDistance();}
+        if(!isFinite(v) || (op!=="disable" && v<0.01))fail("Distance must be at least 0.01 px.");
+        // Preview controls are unkeyed. Only saveShot writes to the animation.
+        undo("Preview framing",function(){
+            if(!draft)stopPreview();
+            if(!fx(r).property(DRAFT))control(r,DRAFT,"Slider",0);
+            if(!fx(r).property(OFFSET))control(r,OFFSET,"Point3D",[0,0,0]);
+            if(tr(r,"Position").expression.indexOf(DRAFT)<0)wire(r,list.items.length);
+            prop(r,DRAFT).setValue(v);
+            prop(r,OFFSET).setValue(frame?frame.slice(1):[0,0,0]);
+            if(!draft)previewAt(r,slot,true);
+            previewState.draft={value:v,frame:frame || null};
+        });
+        if(!dragging)syncDistance();
+        status.text="Preview only. Click "+(keyAt(prop(r,TARGET),comp().time)?"Update":"Add")+" Shot to save.";
     }
     overrideDistance.onClick=function(){run(function(){editDistance(overrideDistance.value?"enable":"disable");});};
     localDistance.limits=function(){return [0.01,1000000];};
     localDistance.applyValue=function(v){editDistance("set",v);};
     localDistance.onChange=function(){run(function(){editDistance("set",number(localDistance));});};
-    distanceSlider.onChanging=distanceSlider.onChange=function(){
+    function sliderDistance(){
+        return Math.max(0.01,Math.round(distanceSlider.value*100)/100);
+    }
+    function previewDistanceDrag(){
+        if(validDistanceDrag())run(function(){editDistance("set",sliderDistance(),null,true);});
+    }
+    distanceSlider.onChanging=function(){
         if(syncingDistance || !this.enabled)return;
-        var v=Math.max(0.01,Math.round(this.value*100)/100);
-        run(function(){editDistance("set",v);});
+        if(!distanceDrag){
+            var idx=selected(),c=app.project.activeItem;
+            if(idx.length!==1 || !rigs.selection || !(c instanceof CompItem))return;
+            distanceDrag={comp:c,time:c.time,rig:ids[rigs.selection.index],index:idx[0]};
+        }
+        localDistance.text=shortNum(sliderDistance());
+        // Do not change the native thumb or its range while it is being dragged.
+        // Let AE sample the latest value when it can process a preview.
+        if(dragTask===null){
+            $.global[dragName]=function(){
+                dragTask=null;delete $.global[dragName];
+                previewDistanceDrag();
+            };
+            dragTask=app.scheduleTask("if($.global."+dragName+") $.global."+dragName+"();",33,false);
+        }
+    };
+    distanceSlider.onChange=function(){
+        if(syncingDistance)return;
+        var commit=this.enabled && (!distanceDrag || validDistanceDrag());
+        clearDragTask();distanceDrag=null;
+        run(function(){
+            if(commit)editDistance("set",sliderDistance());
+            else{stopPreview();syncDistance();}
+        });
     };
     syncDistance();
     // Motion and Effects share the same transition overrides. Row zero sets rig defaults.
     motionTab.spacing=2;motionTab.margins=[7,2,7,2];
+    // Keep rig-wide rotation outside the stack of per-transition editors.
+    var continuityPane=column(motionTab,false);
+    continuityPane.spacing=1;
+    var continuityHeader=row(continuityPane);
+    var continuityTitle=continuityHeader.add("statictext",undefined,"Camera Continuity");
+    continuityTitle.alignment=["fill","center"];
+    continuityTitle.helpTip="Rotation settings apply to the whole rig.";
+    var continuityReset=button(continuityHeader,"Reset",function(){setContinuity([0,1]);},"Reset rig rotation to Shortest Path.");
+    continuityReset.preferredSize=[58,22];
+    var continuityRow=row(continuityPane);
+    var rotationPath=continuityRow.add("dropdownlist",undefined,
+        ["Shortest Path","Maintain Direction","Clockwise","Counterclockwise"]);
+    rotationPath.alignment=["fill","center"];
+    rotationPath.preferredSize.width=162;
+    var rotationAxis=continuityRow.add("dropdownlist",undefined,["X Axis","Y Axis","Z Axis"]);
+    rotationAxis.preferredSize.width=83;
+    rotationAxis.helpTip="World axis for Clockwise and Counterclockwise.";
+    divider(motionTab);
     var transitions=motionTab.add("listbox",undefined,[],{multiselect:true});
     transitions.alignment=["fill","top"];
-    transitions.preferredSize=[240,82];transitions.minimumSize.height=46;
+    transitions.preferredSize=[240,108];transitions.minimumSize.height=108;
     transitions.helpTip="Select one or more moves. Double-click to jump to the starting key. * marks overrides.";
     var toolsRow=row(motionTab),clipboard=null;
     function action(text,op,tip){
@@ -1036,8 +1286,20 @@
         var line=row(parent || editor),caption=line.add("statictext",undefined,label);
         caption.preferredSize.width=op===62?92:(op===34?82:72);
         var slider=line.add("slider",undefined,0,0,100);
-        slider.alignment=["fill","center"];slider.preferredSize.width=75;slider.minimumSize.width=32;
+        slider.alignment=["fill","center"];slider.preferredSize.width=(op==="out" || op==="in")?47:75;slider.minimumSize.width=32;
         var input=field(line,"0",54);
+        if(op==="out" || op==="in"){
+            // Reserve only the measured label width. Let the slider take the spare room.
+            line.spacing=1;
+            var width=Math.ceil(caption.graphics.measureString("Ease out %").width)+3;
+            line.alignChildren=["left","center"];
+            caption.preferredSize.width=width;
+            caption.alignment=input.alignment=input.arrows.alignment=["left","center"];
+            line.preferredSize=[220,28];
+            input.preferredSize=[54,23];
+            input.arrows.preferredSize=[24,28];
+            input.maximumSize=[54,23];input.arrows.maximumSize=[24,28];
+        }
         function update(x){
             if(updating)return;
             run(function(){
@@ -1065,8 +1327,28 @@
     easeMenu.preferredSize.width=150;
     var curve=editor.add("button",undefined,"");
     curve.preferredSize=[230,54];
-    var outUI=numeric("Ease out %","out"),inUI=numeric("Ease in %","in");
-    var linked=editor.add("checkbox",undefined,"Link easing strengths");
+    var easeControls=row(editor),easeFields=column(easeControls,false);
+    easeFields.alignment=["fill","center"];easeFields.spacing=2;
+    var outUI=numeric("Ease out %","out",easeFields),inUI=numeric("Ease in %","in",easeFields);
+    // Filled outlines from Documentation/icons/link.svg, centered at 24 px high.
+    var linkShape=[[5.02,-7,5.02,0.19,4.95,1.06,4.73,1.87,4.39,2.63,3.93,3.32,3.37,3.92,3.17,4.09,2.95,4.25,2.3,4.66,1.58,4.96,0.81,5.15,0,5.22,-0.78,5.16,-1.53,4.98,-2.23,4.69,-2.87,4.31,-2.93,4.24,-2.95,4.15,-2.95,2.44,-2.83,2.26,-2.61,2.31,-2.09,2.83,-1.47,3.22,-0.76,3.47,0,3.56,0.74,3.48,1.42,3.24,2.03,2.88,2.55,2.39,2.95,1.81,3.18,1.3,3.32,0.76,3.37,0.19,3.37,-6.88,3.26,-7.75,2.95,-8.55,2.47,-9.25,1.84,-9.8,1.08,-10.19,0.23,-10.36,-0.72,-10.29,-1.58,-9.98,-2.3,-9.45,-2.87,-8.76,-3.24,-7.93,-3.37,-7,-3.37,-4.55,-3.39,-4.47,-3.44,-4.4,-3.9,-3.98,-4.31,-3.5,-4.66,-2.98,-4.88,-2.9,-5.02,-3.09,-5.02,-6.85,-4.95,-7.71,-4.75,-8.53,-4.42,-9.29,-3.99,-9.99,-3.45,-10.61,-2.82,-11.14,-2.11,-11.55,-1.33,-11.84,-0.49,-12,0.49,-12,1.41,-11.82,2.27,-11.48,3.04,-11,3.71,-10.38,4.26,-9.66,4.67,-8.84,4.93,-7.95,5.02,-7],[5.02,3.08,5.02,6.85,4.95,7.71,4.75,8.53,4.42,9.3,3.98,10,3.44,10.62,2.81,11.14,2.1,11.55,1.32,11.85,0.48,12,-0.5,12,-1.42,11.82,-2.28,11.48,-3.04,10.99,-3.71,10.38,-4.26,9.66,-4.67,8.84,-4.93,7.95,-5.02,7,-5.02,-0.19,-4.95,-1.06,-4.73,-1.88,-4.39,-2.63,-3.93,-3.32,-3.37,-3.91,-3.17,-4.09,-2.95,-4.25,-2.3,-4.66,-1.58,-4.96,-0.81,-5.15,0,-5.21,0.78,-5.15,1.53,-4.98,2.23,-4.69,2.87,-4.31,2.93,-4.24,2.95,-4.15,2.95,-2.44,2.83,-2.26,2.61,-2.32,2.09,-2.83,1.47,-3.22,0.76,-3.47,0,-3.56,-0.74,-3.48,-1.42,-3.24,-2.03,-2.87,-2.55,-2.39,-2.95,-1.81,-3.18,-1.31,-3.32,-0.76,-3.37,-0.19,-3.37,6.88,-3.26,7.75,-2.95,8.55,-2.47,9.25,-1.84,9.8,-1.08,10.19,-0.23,10.36,0.72,10.29,1.57,9.98,2.3,9.45,2.87,8.76,3.24,7.93,3.37,7,3.37,5.01,3.47,4.53,3.75,4.13,4.24,3.59,4.66,2.98,4.88,2.9,5.02,3.08]];
+    var strengthsLinked=false;
+    var linked=button(easeControls,"",function(){
+        if(!updating && linked.enabled)changeMotion("link",strengthsLinked?0:1);
+    },"Link easing strengths");
+    linked.alignment=["right","center"];
+    linked.minimumSize=linked.maximumSize=linked.preferredSize=[24,28];
+    linked.onDraw=function(){
+        var gr=this.graphics,x=this.size.width/2,y=this.size.height/2;
+        var color=!this.enabled?[0.4,0.4,0.4,1]:(strengthsLinked?[0.36,0.74,1,1]:[0.75,0.75,0.75,1]);
+        var brush=gr.newBrush(gr.BrushType.SOLID_COLOR,color);
+        for(var part=0;part<linkShape.length;part++){
+            var pts=linkShape[part];
+            gr.newPath();gr.moveTo(x+pts[0],y+pts[1]);
+            for(var j=2;j<pts.length;j+=2)gr.lineTo(x+pts[j],y+pts[j+1]);
+            gr.closePath();gr.fillPath(brush);
+        }
+    };
     travelUI.line.helpTip="Seconds of travel. Remaining time goes to Hold after.";
     override.helpTip="Enable independent settings for the selected transitions.";
     function bindMotion(widget,op,menu){
@@ -1077,7 +1359,7 @@
         };
     }
     bindMotion(override,"override",false);bindMotion(behavior,"behavior",true);
-    bindMotion(easeMenu,"ease",true);bindMotion(linked,"link",false);
+    bindMotion(easeMenu,"ease",true);
     // Controls share the same transition model and undo path as timing edits.
     var stageControls={},pathPages=[],effectPages=[];
     function column(parent,stack){
@@ -1106,11 +1388,49 @@
         for(var j=0;j<pages.length;j++)pages[j].visible=j===index;
     }
     var pathPane=column(pane,false);
-    modePicker.onChange=function(){
+    var motionFooter=column(motionTab,false);
+    motionFooter.alignment=["fill","bottom"];
+    motionFooter.spacing=2;
+    divider(motionFooter);
+    var continuityHelp=motionFooter.add("statictext",undefined,
+        "Camera Continuity — Choose how the rig turns. For Clockwise or Counterclockwise, select a world axis.",{multiline:true});
+    continuityHelp.preferredSize=[240,56];
+    var motionNotes=[
+        "Timing — Set holds and travel in seconds. Easing controls acceleration between the two target keys.",
+        "Path — Choose Linear for a direct move, Arc or S-Curve for a bend, Orbit for a pivot or Bézier for custom handles."
+    ];
+    var motionHelp=motionFooter.add("statictext",undefined,motionNotes[0],{multiline:true});
+    motionHelp.preferredSize=[240,58];
+    function showMotionPane(){
+        editor.visible=modePicker.selection.index===0;
         pathPane.visible=modePicker.selection.index===1;
-        editor.visible=!pathPane.visible;
+        motionHelp.text=motionNotes[modePicker.selection.index];
+    }
+    function syncContinuity(r){
+        var settings=r?continuitySettings(tr(r,"Orientation").expression):[0,1];
+        var busy=updating;updating=true;
+        try{
+            rotationPath.selection=settings[0];rotationAxis.selection=settings[1];
+            rotationAxis.enabled=settings[0]>=2;
+            continuityPane.enabled=!!r && list.items.length>0;
+            rotationPath.helpTip=[
+                "Take the shortest 3D turn while matching the target orientation.",
+                "Favor the previous turn direction, even beyond 180°. Cuts restart direction tracking.",
+                "Favor positive rotation around the selected world axis. Other axes follow the target.",
+                "Favor negative rotation around the selected world axis. Other axes follow the target."
+            ][settings[0]];
+        }finally{updating=busy;}
+    }
+    function setContinuity(choice){
+        var r=current();
+        try{updateContinuity(r,choice);}finally{syncContinuity(r);}
+    }
+    rotationPath.onChange=rotationAxis.onChange=function(){
+        if(updating || !rotationPath.selection || !rotationAxis.selection)return;
+        run(function(){setContinuity([rotationPath.selection.index,rotationAxis.selection.index]);});
     };
-    pathPane.visible=false;
+    modePicker.onChange=showMotionPane;
+    syncContinuity(null);showMotionPane();
     menu(pathPane,8,["Linear","Arc","S-Curve","Orbit","Bézier"]);
     var pathStack=column(pathPane,true);
     for(var pi=0;pi<4;pi++)pathPages.push(column(pathStack,false));
@@ -1446,7 +1766,9 @@
             var editable=m[2]!==1 && (m[3]===2 || m[3]===3 || m[3]===4 || m[3]===6);
             outUI.set(m[4],100,editable && m[3]!==2);
             inUI.set(m[5],100,editable && m[3]!==3);
-            linked.value=!!m[6];linked.enabled=editable && m[3]!==2 && m[3]!==3;
+            strengthsLinked=!!m[6];linked.enabled=editable && m[3]!==2 && m[3]!==3;
+            linked.helpTip=linked.enabled?(strengthsLinked?"Unlink easing strengths":"Link easing strengths"):"Choose Ease In/Out or Custom to link strengths.";
+            if(activePage===motionTab && win.visible)linked.notify("onDraw");
             var graphKey=ref.key || 1;
             if(!first)for(var k=1;k<motionRows.length;k++)if(motionRows[k].span===span){graphKey=k;break;}
             graph={m:m,w:w,span:span,k:graphKey};
@@ -1478,6 +1800,7 @@
             if(stored[id])data[id]=stored[id];
         }
         if(op==="all")data={global:source.slice()};
+        for(var fid in stored)if(stored.hasOwnProperty(fid) && /^f[0-9]+_/.test(fid))data[fid]=stored[fid];
         // Motion edits must not discard independent shake choices.
         for(i=1;i<motionRows.length;i++){
             var interval=motionRows[i].id;
@@ -1581,11 +1904,11 @@
         gr.strokePath(gr.newPen(gr.PenType.SOLID_COLOR,[0.35,0.72,1,1],2));
     };
 
-    note(presetsTab,"Planned for 0.7.0\nFactory presets and reset controls.");
+    note(presetsTab,"Planned for 0.7.1\nFactory presets and reset controls.");
 
     var status=win.add("statictext",undefined,"",{multiline:true});
     status.preferredSize=[270,42];
-    win.minimumSize=[300,565];
+    win.minimumSize=[300,739];
 
     function current() {
         var c=comp(),id=rigs.selection?ids[rigs.selection.index]:null;
@@ -1600,7 +1923,7 @@
         stopPreview();
         var id=preferred || (rigs.selection?ids[rigs.selection.index]:0);
         rigs.onChange=null;
-        motionRows=[];graph=null;updating=true;effectList.removeAll();updating=false;rigs.removeAll();ids=[];list.removeAll();transitions.removeAll();target.text="1";distance.text="";
+        motionRows=[];graph=null;updating=true;effectList.removeAll();updating=false;rigs.removeAll();ids=[];list.removeAll();transitions.removeAll();distance.text="";clearShots();
         var c=comp(),pick=0;
         compId=c.id;
         for(var i=1;i<=c.numLayers;i++){
@@ -1618,9 +1941,9 @@
             rigs.add("item",l.name);
         }
         if(ids.length)rigs.selection=pick;
-        rigs.onChange=function(){run(function(){stopPreview();draw();showSettings(ownedCamera(comp(),current()));});};
+        rigs.onChange=function(){run(function(){stopPreview();updateContinuity(current());draw();showSettings(ownedCamera(comp(),current()));});};
         motionTab.enabled=effectsTab.enabled=ids.length>0;
-        if(ids.length) draw();else {syncDistance();status.text="Create a rig, then add selected 3D layers.";}
+        if(ids.length){updateContinuity(current());draw();}else {syncDistance();status.text="Create a rig, then add selected 3D layers.";}
     }
     function draw(){
         var r=current(),a=slots(comp(),r),missing=[],pv=prop(r,PREVIEW).value;
@@ -1631,8 +1954,9 @@
             if(!valid)missing.push(i+1);
         }
         var p=prop(r,TARGET);
+        syncContinuity(r);
         motionList(r,p,a);
-        target.text=String(pv || p.value);
+        lastTime=null;
         keyStatus(true);
         distance.text=String(Math.round(prop(r,DIST).value*1000)/1000);
         syncDistance();
@@ -1746,7 +2070,8 @@
             }
         });
         draw();
-        if(dest!==undefined)list.items[dest].selected=true;
+        if(dest!==undefined)chooseSlot(dest+1);
+        keyStatus(true);syncDistance();
     }
     function selectLayer(){
         var c=comp(),a=slots(c,current()),idx=selected(),s=c.selectedLayers;
@@ -1754,46 +2079,29 @@
         for(var i=0;i<s.length;i++)s[i].selected=false;
         a[idx[0]].selected=true;
     }
-    // Prefer a visit in the direction of travel. If none exists on that
-    // side, use the closest matching visit rather than an unrelated key.
-    function visitKey(p,v,t,delta){
-        var fallback=0;
-        for(var n=1;n<=p.numKeys;n++){
-            var k=delta>0?n:p.numKeys+1-n;
-            if(!matchesKey(p,k,v))continue;
-            if(delta===-Infinity || delta===Infinity){fallback=k;continue;}
-            if((p.keyTime(k)-t)*delta>=-0.000001)return k;
-            fallback=k;
-        }
-        return fallback;
+    function chooseSlot(v){
+        syncingShots=true;
+        try{
+            list.selection=null;
+            if(list.items[v-1])list.items[v-1].selected=true;
+        }finally{syncingShots=false;}
     }
-    function step(delta){
-        var c=comp(),r=current(),p=prop(r,TARGET),count=list.items.length;
-        if(!count)fail("Add a target first.");
-        var v=number(target);
-        v=delta>0?Math.floor(v)+delta:Math.ceil(v)+delta;
-        v=Math.max(1,Math.min(count,v));
-        var k=visitKey(p,v,c.time,delta);
-        target.text=String(v);
-        if(!k){
-            // Selecting an unkeyed slot must never insert a one-frame pose.
-            if(p.numKeys){
-                stopPreview();
-                list.selection=null;
-                list.items[v-1].selected=true;
-                target.text=String(v);
-                syncDistance();keyStatus(true);
-            }else navigate("go");
-            status.text="No key for target "+v+". Playhead unchanged.";
-            return;
-        }
+    function goShot(k){
+        var c=comp(),p=prop(current(),TARGET);
+        if(k<1 || k>p.numKeys)return;
         stopPreview();
         c.time=p.keyTime(k);
-        draw();
-        list.items[v-1].selected=true;
-        target.text=String(v);
-        syncDistance();
-        keyStatus(true);
+        lastTime=null;keyStatus(true);
+        status.text="Shot "+k+" of "+p.numKeys;
+    }
+    function step(delta){
+        var c=comp(),p=prop(current(),TARGET),n=p.numKeys;
+        if(!n)return;
+        var i=p.nearestKeyIndex(c.time);
+        if(delta===Infinity)i=n;
+        else if(delta===-Infinity)i=1;
+        else if((p.keyTime(i)-c.time)*delta<=0.000001)i+=delta;
+        goShot(Math.min(n,Math.max(1,i)));
     }
     // A frame guard lets scrubbing resume immediately, even while AE is
     // busy and cannot run scheduled scripts. Only poll during a preview.
@@ -1820,20 +2128,21 @@
                prop(state.r,PREVIEW).expression===state.code)return;
             stopPreview();
             if(isValid(state.r) && rigs.selection && ids[rigs.selection.index]===state.r.id){
-                if(!state.keepTarget)target.text=String(prop(state.r,TARGET).value);
+                syncDistance();
                 status.text="Preview ended.";
             }
         }catch(err){stopPreview();}
     }
-    function previewAt(r,v,keepTarget){
+    function previewAt(r,v,isDraft){
         var c=r.containingComp, pv=prop(r,PREVIEW);
+        var slot=v;if(isDraft)v+=list.items.length;
         var name="cmPreviewTick_"+r.id+"_"+new Date().getTime();
         var code="// CameraMaster temporary preview\nMath.abs(time-("+c.time+"))<0.000001 ? "+v+" : 0;";
         pv.setValue(0);
         $.global[name]=tickPreview;
         try{
             var task=app.scheduleTask("if ($.global."+name+") $.global."+name+"();",100,true);
-            previewState={keepTarget:keepTarget,r:r,c:c,time:c.time,code:code,name:name,task:task};
+            previewState={slot:slot,r:r,c:c,time:c.time,code:code,name:name,task:task};
             pv.expression=code;
             if(pv.expressionError)fail(pv.expressionError);
         }catch(err){
@@ -1853,37 +2162,58 @@
     }
     function deleteKey(){
         var r=current(),p=prop(r,TARGET),k=keyAt(p,comp().time);
-        if(!matchesKey(p,k,Number(target.text)))fail("No matching key at the playhead.");
-        undo("Delete Target keyframe",function(){stopPreview();removeShot(r,p.keyValue(k),comp().time);p.removeKey(k);});
+        if(!k)fail("Move the playhead to a shot first.");
+        undo("Delete shot",function(){stopPreview();removeShot(r,p.keyValue(k),comp().time);p.removeKey(k);});
         draw();
     }
-    var lastTime=null, lastCount=-1, lastTarget=null, keyCount=0;
-    function keyStatus(force){
-        var text="No target",canDelete=false;
-        try{
-            var c=comp(),p=prop(current(),TARGET),k=keyAt(p,c.time);
-            if(!force && lastTime!==c.time && !distance.active && !localDistance.active){
-                distance.text=shortNum(prop(current(),DIST).value);
-                syncDistance();
-            }
-            if(!force && lastTime!==c.time && !target.active && !selected().length && !previewState)
-                target.text=String(p.value);
-            var v=Number(target.text);
-            if(force || v!==lastTarget || p.numKeys!==lastCount){
-                keyCount=0;
-                for(var i=1;i<=p.numKeys;i++)if(matchesKey(p,i,v))keyCount++;
-            }
-            lastTime=c.time;lastTarget=v;lastCount=p.numKeys;
-            if(v>=1 && v<=list.items.length){
-                canDelete=!!matchesKey(p,k,v);
-                text=canDelete?"Key here":k?"Key here for "+p.keyValue(k):"No key here";
-                text+="  ·  "+keyCount+(keyCount===1?" key":" keys")+" total";
-            }
-        }catch(ignore){}
-        if(keyLabel.text!==text)keyLabel.text=text;
-        if(deleteButton.enabled!==canDelete)deleteButton.enabled=canDelete;
+    function clearShots(){
+        syncingShots=true;
+        try{shots.removeAll();}finally{syncingShots=false;}
+        lastSignature="";lastTime=null;counter.text="0 / 0";
+        addButton.enabled=updateButton.enabled=deleteButton.enabled=nav.enabled=false;
     }
-    // Poll only while the Targets tab is visible. The timer never edits the project.
+    function keyStatus(force,keepSelection){
+        if(syncingShots)return;
+        if(!rigs.selection){clearShots();return;}
+        var c=comp(),r=current(),p=prop(r,TARGET),k=keyAt(p,c.time),n=p.numKeys;
+        var signature=String(r.id),i;
+        for(i=1;i<=n;i++)signature+="|"+p.keyTime(i)+":"+p.keyValue(i);
+        var changed=signature!==lastSignature,moved=lastTime!==c.time;
+        if(!force && !changed && !moved)return;
+        if(moved && previewState && previewState.time!==c.time)stopPreview();
+        if(!keepSelection && (moved || changed) && k && !previewState)chooseSlot(p.keyValue(k));
+        syncingShots=true;
+        try{
+            if(force || changed){
+                shots.removeAll();
+                var a=slots(c,r);
+                for(i=1;i<=n;i++){
+                    var v=p.keyValue(i),t=p.keyTime(i),layer=a[v-1],sp=shotProperty(r,v);
+                    var j=sp?keyAt(sp,t):0,d=0;
+                    if(j)d=sp.keyValue(j);
+                    else if(fx(r).property(LOCAL+v))d=prop(r,LOCAL+v).value;
+                    var label=d>0?shortNum(d)+" px":"Global";
+                    var stamp=timeToCurrentFormat(t+c.displayStartTime,c.frameRate,false);
+                    var item=shots.add("item",stamp);
+                    item.subItems[0].text=layer?layer.name:"[missing]";
+                    item.subItems[1].text=label;
+                    item.helpTip=stamp+"   "+item.subItems[0].text+"   "+label;
+                }
+            }
+            shots.selection=k?shots.items[k-1]:null;
+        }finally{syncingShots=false;}
+        counter.text=(k || "–")+" / "+n;
+        nav.enabled=n>0;
+        var one=selected().length===1;
+        addButton.enabled=one && !k;updateButton.enabled=one && !!k;deleteButton.enabled=!!k;
+        if(moved || changed){
+            if(moved && !previewState)status.text=k?"Shot "+k+" of "+n:"Select a target to preview a new shot.";
+            distance.text=shortNum(prop(r,DIST).value);
+            syncDistance();
+        }
+        lastTime=c.time;lastSignature=signature;
+    }
+    // Poll only while Targets is visible. Refresh the list when timeline keys move.
     var watchName="cmWatchKeys_"+new Date().getTime(),watchTask=null;
     function endWatch(){
         if(watchTask!==null)app.cancelTask(watchTask);
@@ -1896,41 +2226,58 @@
         keyStatus(true);
         $.global[watchName]=function(){
             try{if(win.visible && activePage===targetsTab)keyStatus(false);}
-            catch(err){endWatch();}
+            catch(err){clearShots();}
         };
         watchTask=app.scheduleTask("if($.global."+watchName+") $.global."+watchName+"();",200,true);
     };
-    target.onChanging=function(){keyStatus(true);};
-    function navigate(op){
-        var r=current(),p=prop(r,TARGET),pv=prop(r,PREVIEW),v=number(target);
-        if(v<1 || v>slots(comp(),r).length)fail("Choose a valid target number.");
-        undo("Navigate",function(){
+    function saveShot(update){
+        var c=comp(),r=current(),p=prop(r,TARGET),t=c.time,k=keyAt(p,t),idx=selected();
+        if(!!k!==update)fail(k?"Use Update Shot here.":"Move to an existing shot to update it.");
+        if(idx.length!==1 || !eligible(slots(c,r)[idx[0]]))fail("Select one valid target.");
+        var v=idx[0]+1,prior=k?p.keyValue(k):0,draft=draftFor(r,v);
+        undo(update?"Update shot":"Add shot",function(){
             stopPreview();
-            if(op==="preview")previewAt(r,v,false);
-            else {
-                pv.setValue(0);
-                if(op==="key"){
-                    var t=comp().time,old=keyAt(p,t);
-                    if(old && !matchesKey(p,old,v))removeShot(r,p.keyValue(old),t);
-                    setShot(r,v,t);
-                    // Adding an indexed effect invalidates prior AE property handles.
-                    p=prop(r,TARGET);
-                    p.setValueAtTime(t,v);
-                    p.setInterpolationTypeAtKey(p.nearestKeyIndex(comp().time),KeyframeInterpolationType.LINEAR);
-                }else if(op==="go")p.setValue(v);
+            setShot(r,v,t,draft);
+            if(prior && prior!==v)removeShot(r,prior,t);
+            p=prop(r,TARGET);
+            if(k)p.setValueAtKey(k,v);
+            else{
+                p.setValueAtTime(t,v);
+                p.setInterpolationTypeAtKey(keyAt(p,t),KeyframeInterpolationType.LINEAR);
             }
         });
         draw();
-        if(v===Math.floor(v)){list.items[v-1].selected=true;syncDistance();}
+        status.text=update?"Shot updated.":"Shot added.";
     }
-    list.onChange=function(){var idx=selected();if(idx.length===1)target.text=String(idx[0]+1);keyStatus(true);try{syncDistance();}catch(err){status.text=err.message;}};
-    list.onDoubleClick=function(){run(function(){
-        var idx=selected();
-        if(idx.length!==1)fail("Double-click one target to preview.");
-        target.text=String(idx[0]+1);
-        navigate("preview");
-    });};
-    win.onClose=function(){endWatch();stopPreview();return true;};
+    shots.onChange=function(){
+        if(syncingShots || !shots.selection)return;
+        var k=shots.selection.index+1;
+        run(function(){goShot(k);});
+    };
+    function selectTarget(preview){
+        if(syncingShots || activePage!==targetsTab)return;
+        run(function(){
+            var idx=selected(),r=current(),c=comp(),slot=idx[0]+1;
+            // Preserve unsaved framing when double-clicking the same target.
+            if(idx.length===1 && previewState && previewState.r.id===r.id &&
+               previewState.slot===slot && previewState.time===c.time &&
+               prop(r,PREVIEW).value>0)return;
+            stopPreview();
+            keyStatus(true,true);syncDistance();
+            if(idx.length!==1)return;
+            if(!eligible(slots(c,r)[slot-1]))fail("Replace the missing target.");
+            if(!preview){status.text="Target selected. Double-click to preview.";return;}
+            previewAt(r,slot,false);
+            var cam=ownedCamera(c,r);
+            if(!c.activeCamera || c.activeCamera.id!==cam.id)
+                status.text="Preview moved "+cam.name+". This camera is not active at the playhead.";
+            else status.text="Previewing "+list.items[slot-1].text+". Move the playhead to resume.";
+        });
+    }
+    shots.onDoubleClick=shots.onChange;
+    list.onChange=function(){selectTarget(false);};
+    list.onDoubleClick=function(){selectTarget(true);};
+    win.onClose=function(){clearDragTask();distanceDrag=null;endWatch();stopPreview();return true;};
     win.onResize=win.onResizing=function(){this.layout.resize();};
     run(function(){refresh();});
     win.layout.layout(true);
